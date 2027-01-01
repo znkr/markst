@@ -99,13 +99,13 @@ func TestLibraryFunctionNeedsNoImport(t *testing.T) {
 Text.
 `, markst.WithName("index.mst"), markst.WithLibrary(lib))
 
-	meta, ok := markst.Query(doc, name.Make("doc-meta"))
-	if !ok {
-		t.Fatalf("Query(doc-meta) not found")
+	metas := markst.Query(doc, name.Make("doc-meta"))
+	if len(metas) != 1 {
+		t.Fatalf("Query(doc-meta) = %v, want 1 match", metas)
 	}
-	d, ok := meta.(*value.Dict)
+	d, ok := metas[0].(*value.Dict)
 	if !ok {
-		t.Fatalf("doc-meta is %T, want *value.Dict", meta)
+		t.Fatalf("doc-meta is %T, want *value.Dict", metas[0])
 	}
 	title, _ := d.Elems.Get("title")
 	if want := value.Str("Routing"); title != want {
@@ -134,24 +134,27 @@ func TestLibrarySetRuleAppliesToDocument(t *testing.T) {
 }
 
 // TestLibraryLabelsBelongToDocument checks the other piece of session state a
-// library function touches: the label set. A label used once from the library
-// and once from the document is a reuse the *document's* session must catch.
+// library function touches: the label namespace. A label emitted by the library
+// and again by the document shares one namespace: Query returns both without
+// warning, while a reference to that label fails as ambiguous.
 func TestLibraryLabelsBelongToDocument(t *testing.T) {
 	lib, _ := compileLibrary(t, "lib.mst", articleLib)
-	_, warns, err := markst.Compile(t.Context(),
-		[]byte(`#article(title: "Routing", published: "2024-07-06")
+	doc := compile(t, `#article(title: "Routing", published: "2024-07-06")
 
 #metadata("again") <doc-meta>
-`),
-		markst.WithName("index.mst"), markst.WithLibrary(lib))
-	if err != nil {
-		t.Fatalf("Compile() = %v", err)
+`, markst.WithName("index.mst"), markst.WithLibrary(lib))
+	if got := markst.Query(doc, name.Make("doc-meta")); len(got) != 2 {
+		t.Fatalf("Query(doc-meta) = %v, want 2 matches", got)
 	}
-	if len(warns) != 1 {
-		t.Fatalf("warnings = %v, want one label-reuse warning", warns)
-	}
-	if !strings.Contains(warns[0].Msg, "label") {
-		t.Errorf("warning = %q, want it to be about a label", warns[0].Msg)
+
+	diags := diagnostics(t, `#article(title: "Routing", published: "2024-07-06")
+
+#metadata("again") <doc-meta>
+
+@doc-meta
+`, markst.WithName("index.mst"), markst.WithLibrary(lib))
+	if len(diags) != 1 || !strings.Contains(diags[0].Msg, "occurs multiple times") {
+		t.Fatalf("diagnostics = %v, want one error about multiple occurrences", diags)
 	}
 }
 
@@ -224,12 +227,12 @@ func TestLibraryReadsCallersNow(t *testing.T) {
 		t.Run(fn, func(t *testing.T) {
 			doc := compile(t, "#metadata("+fn+"()) <d>",
 				markst.WithLibrary(lib), markst.WithNow(now))
-			got, ok := markst.Query(doc, name.Make("d"))
-			if !ok {
-				t.Fatalf("Query(d) not found")
+			got := markst.Query(doc, name.Make("d"))
+			if len(got) != 1 {
+				t.Fatalf("Query(d) = %v, want 1 match", got)
 			}
-			if want := value.Str("1970-01-01"); got != want {
-				t.Errorf("%s() = %v, want %v — the library did not see the document's clock", fn, got, want)
+			if want := value.Str("1970-01-01"); got[0] != want {
+				t.Errorf("%s() = %v, want %v — the library did not see the document's clock", fn, got[0], want)
 			}
 		})
 	}
@@ -273,9 +276,9 @@ func TestLibraryPrecedence(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			doc := compile(t, tt.src, tt.opts...)
-			got, _ := markst.Query(doc, name.Make("d"))
-			if got != tt.want {
-				t.Errorf("= %v, want %v", got, tt.want)
+			got := markst.Query(doc, name.Make("d"))
+			if len(got) != 1 || got[0] != tt.want {
+				t.Errorf("= %v, want [%v]", got, tt.want)
 			}
 		})
 	}
@@ -295,9 +298,9 @@ func TestLibraryComposition(t *testing.T) {
 	// Only the derived library is passed to the document: base travels inside
 	// greet as an ordinary captured value, not as a name the document can see.
 	doc := compile(t, `#metadata(greet("world")) <d>`, markst.WithLibrary(derived))
-	got, _ := markst.Query(doc, name.Make("d"))
-	if want := value.Str("hello, world"); got != want {
-		t.Errorf("greet() = %v, want %v", got, want)
+	got := markst.Query(doc, name.Make("d"))
+	if want := value.Str("hello, world"); len(got) != 1 || got[0] != want {
+		t.Errorf("greet() = %v, want [%v]", got, want)
 	}
 	if _, ok := derived.Lookup(name.Make("greeting")); ok {
 		t.Errorf("derived library re-exports greeting; only its own bindings should be exported")
@@ -311,9 +314,9 @@ func TestLibraryExportsFinalValue(t *testing.T) {
 #{ x = "second" }
 `)
 	doc := compile(t, `#metadata(x) <d>`, markst.WithLibrary(lib))
-	got, _ := markst.Query(doc, name.Make("d"))
-	if want := value.Str("second"); got != want {
-		t.Errorf("x = %v, want %v", got, want)
+	got := markst.Query(doc, name.Make("d"))
+	if want := value.Str("second"); len(got) != 1 || got[0] != want {
+		t.Errorf("x = %v, want [%v]", got, want)
 	}
 }
 

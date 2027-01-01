@@ -29,8 +29,8 @@ import (
 type Severity int
 
 const (
-	// Warning describes a document that compiled: a label used twice, content
-	// discarded where it can have no effect.
+	// Warning describes a document that compiled: an element labeled multiple
+	// times, or content discarded where it can have no effect.
 	Warning Severity = iota
 	// Error describes a document that did not.
 	Error

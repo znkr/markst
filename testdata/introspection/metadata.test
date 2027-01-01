@@ -89,24 +89,18 @@ Hello #metadata(1) <a> world.
 
 --- metadata-fields ---
 // The value and the label are readable as fields, like any other element's.
-// The labels differ because the duplicate-label check counts every label
-// attached while evaluating, including on content that never reaches the
-// document — as these do not.
 #test([#metadata(1)<m1>].value, 1)
 #test([#metadata(1)<m2>].label, <m2>)
 │ #document[]
 
---- metadata-duplicate-label-warn ---
-// Two metadata under one label leave a query no way to tell them apart.
+--- metadata-repeated-label ---
+// Multiple metadata elements may share a label without warning.
 #metadata(1) <dup>
-// Warning: 2-13 metadata label `<dup>` used more than once
-// Hint: 2-13 a query for it finds the first one; label the others separately
 #metadata(2) <dup>
 │ #document[#metadata(1) <dup>#metadata(2) <dup>]
 
 --- metadata-duplicate-label-across-elements-ok ---
-// A label shared with a *different* element is not a conflict: only metadata
-// is looked up by label.
+// A label may be shared across metadata and other elements without warning.
 = Hello <shared>
 #metadata(1) <shared>
 │ #document[

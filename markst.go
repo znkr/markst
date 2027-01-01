@@ -150,9 +150,10 @@ func (c *config) evalOpts() []eval.Option {
 // document, so `@conclusion` works in an introduction.
 //
 // Warnings are returned separately from err because they describe a document
-// that did compile, such as a label used twice or content discarded where it
-// has no effect. A non-nil err is a [DiagnosticList], so its Error method
-// reports every diagnostic and errors.As can reach an individual one.
+// that did compile, such as an element labeled multiple times or content
+// discarded where it has no effect. A non-nil err is a [DiagnosticList], so its
+// Error method reports every diagnostic and errors.As can reach an individual
+// one.
 //
 // Each [Diagnostic] carries a resolved [syntax.Location] and the name of the
 // source it came from, so a caller can report the position without the source
@@ -289,8 +290,11 @@ func isEmptyBody(body value.Value) bool {
 	return true
 }
 
-// Query returns the value of the [value.Metadata] element carrying the given
-// label. It is how a document passes data to the program presenting it:
+// Query returns the values of all [value.Metadata] elements carrying the given
+// label, in document order. It returns nil when t is nil or no metadata element
+// carries label.
+//
+// It is how a document passes data to the program presenting it:
 //
 //	#metadata("2024-02-29") <published>
 //
@@ -298,19 +302,18 @@ func isEmptyBody(body value.Value) bool {
 // query traverses what it is given, so an index is worth building when a host
 // reads several fields.
 //
-// Unlabeled metadata is never returned, since the label identifies it. A label
-// on two metadata elements is reported as a warning by [Compile]; Query returns
-// the first in document order.
-func Query(t value.Tree, label name.Name) (value.Value, bool) {
+// Unlabeled metadata is never returned, since the label identifies it.
+func Query(t value.Tree, label name.Name) []value.Value {
 	if t == nil {
-		return nil, false
+		return nil
 	}
+	var out []value.Value
 	for c := range t.Preorder(value.SetOf(value.KindMetadata)) {
 		m := c.Node().(*value.Metadata)
 		if m.Label == nil || m.Label.Name != label {
 			continue
 		}
-		return m.Value, true
+		out = append(out, m.Value)
 	}
-	return nil, false
+	return out
 }

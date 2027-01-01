@@ -157,7 +157,7 @@ func BenchmarkQuery(b *testing.B) {
 	label := name.Make("published")
 	b.ReportAllocs()
 	for b.Loop() {
-		if _, ok := markst.Query(doc, label); !ok {
+		if len(markst.Query(doc, label)) == 0 {
 			b.Fatal("Query() found nothing")
 		}
 	}
@@ -168,7 +168,7 @@ func BenchmarkQueryIndexed(b *testing.B) {
 	label := name.Make("published")
 	b.ReportAllocs()
 	for b.Loop() {
-		if _, ok := markst.Query(idx, label); !ok {
+		if len(markst.Query(idx, label)) == 0 {
 			b.Fatal("Query() found nothing")
 		}
 	}

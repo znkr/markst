@@ -165,7 +165,7 @@ func TestDiagnosticWithoutLocation(t *testing.T) {
 // TestCompileWarningsCarryPositionsAndHints checks that warnings get the same
 // treatment as errors, hints included.
 func TestCompileWarningsCarryPositionsAndHints(t *testing.T) {
-	_, warnings, err := markst.Compile(t.Context(), []byte("a\n#metadata(1) <l>\n#metadata(2) <l>"))
+	_, warnings, err := markst.Compile(t.Context(), []byte("a\n\n= Hello <a> <b>"))
 	if err != nil {
 		t.Fatalf("Compile() = %v, want no error", err)
 	}
@@ -176,7 +176,7 @@ func TestCompileWarningsCarryPositionsAndHints(t *testing.T) {
 	if w.Severity != markst.Warning {
 		t.Errorf("Severity = %v, want %v", w.Severity, markst.Warning)
 	}
-	if want := (syntax.Position{Line: 3, Column: 2}); w.Loc.Start != want {
+	if want := (syntax.Position{Line: 3, Column: 1}); w.Loc.Start != want {
 		t.Errorf("Loc.Start = %v, want %v", w.Loc.Start, want)
 	}
 	if len(w.Hints) != 1 {

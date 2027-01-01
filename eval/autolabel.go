@@ -54,7 +54,7 @@ type idPool struct {
 // reserved, so that a generated name can never collide with one the source
 // wrote — including one written further down the document than the heading
 // being labeled. (goldmark reserves only the ids it has already walked past.)
-func newIDPool(labels map[name.Name]struct{}) *idPool {
+func newIDPool(labels map[name.Name]int) *idPool {
 	p := &idPool{taken: make(map[string]bool, len(labels))}
 	for n := range labels {
 		p.taken[n.String()] = true

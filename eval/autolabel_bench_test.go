@@ -54,7 +54,7 @@ func BenchmarkAssignHeadingLabels(b *testing.B) {
 	b.ReportAllocs()
 	for b.Loop() {
 		unlabel(doc)
-		s := &session{labels: map[name.Name]struct{}{}}
+		s := &session{labels: map[name.Name]int{}}
 		s.assignHeadingLabels(doc)
 	}
 }
@@ -68,7 +68,7 @@ func BenchmarkAssignHeadingLabelsIndexed(b *testing.B) {
 	b.ReportAllocs()
 	for b.Loop() {
 		unlabel(doc)
-		s := &session{labels: map[name.Name]struct{}{}}
+		s := &session{labels: map[name.Name]int{}}
 		s.assignHeadingLabels(&idx)
 	}
 }

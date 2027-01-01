@@ -56,46 +56,62 @@ func TestQuery(t *testing.T) {
 		{"inline", value.Int(42)},
 	}
 	for _, tt := range tests {
-		got, ok := markst.Query(doc, name.Make(tt.label))
-		if !ok {
-			t.Errorf("Query(<%s>) not found", tt.label)
+		got := markst.Query(doc, name.Make(tt.label))
+		if len(got) != 1 {
+			t.Errorf("Query(<%s>) = %v, want 1 match", tt.label, got)
 			continue
 		}
-		if !value.Equal(got, tt.want) {
-			t.Errorf("Query(<%s>) = %v, want %v",
-				tt.label, value.FormatValue(got), value.FormatValue(tt.want))
+		if !value.Equal(got[0], tt.want) {
+			t.Errorf("Query(<%s>)[0] = %v, want %v",
+				tt.label, value.FormatValue(got[0]), value.FormatValue(tt.want))
 		}
 	}
 
 	// A label nothing carries, and an unlabeled entry — which is in the
 	// document but has no name to ask for it by.
 	for _, label := range []string{"missing", "nobody asked"} {
-		if got, ok := markst.Query(doc, name.Make(label)); ok {
-			t.Errorf("Query(<%s>) = %v, want not found", label, value.FormatValue(got))
+		if got := markst.Query(doc, name.Make(label)); got != nil {
+			t.Errorf("Query(<%s>) = %v, want nil", label, got)
 		}
 	}
 
-	if got, ok := markst.Query(nil, name.Make("summary")); ok {
-		t.Errorf("Query(nil, …) = %v, want not found", value.FormatValue(got))
+	if got := markst.Query(nil, name.Make("summary")); got != nil {
+		t.Errorf("Query(nil, …) = %v, want nil", got)
+	}
+	if got := markst.Query(&value.Index{}, name.Make("summary")); got != nil {
+		t.Errorf("Query(&Index{}, …) = %v, want nil", got)
 	}
 }
 
-// TestQueryDocumentOrder pins the answer Query gives when a label is reused:
-// the first in document order, and a warning saying so.
+// TestQueryDocumentOrder checks that repeated metadata labels compile without
+// warnings and that Query returns all matching values in document order.
 func TestQueryDocumentOrder(t *testing.T) {
-	doc, warnings, err := markst.Compile(t.Context(), []byte("#metadata(1) <dup>\n#metadata(2) <dup>\n= Hello\n"))
+	src := `#let chart(name) = [#metadata(name) <chart>]
+#chart("first")
+
+= Section
+
+Text with #chart("second") inline.
+
+#chart("third")
+`
+	doc, warnings, err := markst.Compile(t.Context(), []byte(src))
 	if err != nil {
 		t.Fatalf("Compile() = %v", err)
 	}
-	if len(warnings) != 1 {
-		t.Fatalf("Compile() warnings = %v, want exactly one", warnings)
+	if len(warnings) > 0 {
+		t.Fatalf("Compile() warnings = %v, want none", warnings)
 	}
-	if msg := warnings[0].Error(); !strings.Contains(msg, "used more than once") {
-		t.Errorf("Compile() warning = %q, want one about a reused label", msg)
+	got := markst.Query(doc, name.Make("chart"))
+	want := []value.Value{value.Str("first"), value.Str("second"), value.Str("third")}
+	if len(got) != len(want) {
+		t.Fatalf("Query(<chart>) = %v, want %v", got, want)
 	}
-	got, ok := markst.Query(doc, name.Make("dup"))
-	if !ok || !value.Equal(got, value.Int(1)) {
-		t.Errorf("Query(<dup>) = %v, %v; want 1, true", got, ok)
+	for i := range want {
+		if !value.Equal(got[i], want[i]) {
+			t.Errorf("Query(<chart>)[%d] = %v, want %v",
+				i, value.FormatValue(got[i]), value.FormatValue(want[i]))
+		}
 	}
 }
 
@@ -129,7 +145,7 @@ func TestCompileError(t *testing.T) {
 // TestQueryFromIndex checks that a query answers the same off an index as off
 // the document it was built from.
 func TestQueryFromIndex(t *testing.T) {
-	src := "#metadata(\"2024-02-29\") <published>\n\n= Title\n\n#metadata((tags: (\"go\",))) <front>\n"
+	src := "#metadata(\"2024-02-29\") <published>\n\n= Title\n\n#metadata(1) <item>\n#metadata(2) <item>\n"
 	var idx value.Index
 	doc, warns, err := markst.Compile(t.Context(), []byte(src), markst.WithIndex(&idx))
 	if err != nil {
@@ -138,12 +154,59 @@ func TestQueryFromIndex(t *testing.T) {
 	if len(warns) > 0 {
 		t.Errorf("Compile() warnings = %v, want none", warns)
 	}
-	for _, label := range []string{"published", "front", "missing"} {
+	for _, label := range []string{"published", "item", "missing"} {
 		n := name.Make(label)
-		want, wantOK := markst.Query(doc, n)
-		got, gotOK := markst.Query(&idx, n)
-		if gotOK != wantOK || (wantOK && !value.Equal(got, want)) {
-			t.Errorf("Query(index, %s) = %v, %v, want %v, %v", label, got, gotOK, want, wantOK)
+		want := markst.Query(doc, n)
+		got := markst.Query(&idx, n)
+		if len(got) != len(want) {
+			t.Errorf("Query(index, %s) = %v, want %v", label, got, want)
+			continue
 		}
+		for i := range want {
+			if !value.Equal(got[i], want[i]) {
+				t.Errorf("Query(index, %s)[%d] = %v, want %v", label, i, got[i], want[i])
+			}
+		}
+	}
+}
+
+// TestCompileWithIndexCheckRefs verifies that reference resolution works the
+// same when Compile builds a value.Index (walking the index rather than the
+// document tree).
+func TestCompileWithIndexCheckRefs(t *testing.T) {
+	tests := []struct {
+		name    string
+		src     string
+		wantErr string
+	}{
+		{
+			name: "unique",
+			src:  "= Heading <a>\n\nSee @a.\n",
+		},
+		{
+			name:    "missing",
+			src:     "See @missing.\n",
+			wantErr: "does not exist in the document",
+		},
+		{
+			name:    "duplicate",
+			src:     "= One <dup>\n= Two <dup>\n\nSee @dup.\n",
+			wantErr: "occurs multiple times in the document",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var idx value.Index
+			_, _, err := markst.Compile(t.Context(), []byte(tt.src), markst.WithIndex(&idx))
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatalf("Compile() = %v, want no error", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("Compile() error = %v, want substring %q", err, tt.wantErr)
+			}
+		})
 	}
 }

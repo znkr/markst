@@ -55,9 +55,9 @@ func TestSlug(t *testing.T) {
 }
 
 func TestIDPoolClaim(t *testing.T) {
-	reserved := map[name.Name]struct{}{
-		name.Make("taken"):   {},
-		name.Make("intro-1"): {},
+	reserved := map[name.Name]int{
+		name.Make("taken"):   1,
+		name.Make("intro-1"): 1,
 	}
 	p := newIDPool(reserved)
 	tests := []struct {

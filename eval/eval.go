@@ -52,8 +52,8 @@ func WithIndex(x *value.Index) Option {
 }
 
 // Diagnostics is what a run reported. Warnings describe a document that
-// compiled, such as a label used twice or content discarded where it can have
-// no effect; errors describe one that did not.
+// compiled, such as an element labeled multiple times or content discarded
+// where it can have no effect; errors describe one that did not.
 type Diagnostics struct {
 	Warnings []Error
 	Errors   []Error
@@ -101,7 +101,11 @@ func Eval(ctx context.Context, mod *expr.Module, opts ...Option) (*value.Documen
 	// formed, list/enum/term items grouped, styles resolved, wrapped in a
 	// Document root.
 	doc := s.realizeDocument(cc)
-	s.checkRefs()
+	var tree value.Tree = doc
+	if s.index != nil {
+		tree = s.index
+	}
+	s.checkRefs(tree)
 	return doc, s.diagnostics(), nil
 }
 
@@ -139,7 +143,7 @@ func EvalExports(ctx context.Context, mod *expr.Module, opts ...Option) (Exports
 	if ex.Bindings == nil {
 		ex.Bindings = &value.Dict{}
 	}
-	s.checkRefs()
+	s.checkRefs(nil)
 	return ex, s.diagnostics(), nil
 }
 
@@ -211,27 +215,19 @@ const maxCallDepth = 64
 // warnings, labels and `set document` rules are recorded on the document being
 // compiled.
 type session struct {
-	labels map[name.Name]struct{}
+	labels map[name.Name]int
 
 	// index is where [WithIndex] requested an index of the realized document,
 	// or nil if the caller requested none. [session.realizeDocument] fills it
 	// in and then assigns heading labels from it.
 	index *value.Index
 
-	// pendingRefs holds the references whose target was not yet labeled when
-	// they were evaluated, in the order they were reached. seenRefs reduces a
-	// reference evaluated many times, in a loop or in a function called from
-	// several places, to a single entry. They are resolved once the document
-	// is complete; see [session.checkRefs].
+	// pendingRefs holds every reference evaluated during the run, in the order
+	// it was reached. seenRefs reduces a reference evaluated many times, in a
+	// loop or in a function called from several places, to a single entry. They
+	// are checked once the document is complete; see [session.checkRefs].
 	pendingRefs []pendingRef
 	seenRefs    map[refKey]bool
-
-	// metadataLabels is the subset of labels attached to a [value.Metadata].
-	// Sharing a label between several elements is legitimate, since
-	// `#show <x>:` styles all of them, but two metadata under one label give
-	// znkr.io/markst.Query no way to distinguish them, so that case is
-	// warned about; see [frame.attachLabel].
-	metadataLabels map[name.Name]struct{}
 
 	// now is the instant the document is rendered at, passed to every builtin
 	// through [value.FunctionCallContext]. The zero value means a builtin that
@@ -488,13 +484,14 @@ func (fr *frame) warn(span syntax.Span, msg string, hints ...string) {
 	fr.s.recordWarning(ve)
 }
 
-// pendingRef is a reference waiting for its label, together with the error to
-// report if none ever arrives. The error is built where the reference was
-// evaluated, which is the only place its position and the call path that
-// reached it are still in hand.
+// pendingRef is a reference waiting to be resolved once the document is
+// complete, together with the source location and call trace captured where
+// the reference was evaluated.
 type pendingRef struct {
 	target name.Name
-	err    Error
+	span   syntax.Span
+	origin syntax.Origin
+	trace  []syntax.Frame
 }
 
 // refKey identifies one reference in one source. Origin is keyed by name
@@ -506,14 +503,11 @@ type refKey struct {
 	origin string
 }
 
-// RecordRef records a reference to a label the document has not attached yet,
-// for [session.checkRefs] to resolve once the document is complete. It
-// implements [value.RefRecorder], which is how the `ref` builtin reports the
-// references it builds; `@x` markup reaches it through [frame.evalInst].
+// RecordRef records a reference for [session.checkRefs] to resolve once the
+// document is complete. It implements [value.RefRecorder], which is how the
+// `ref` builtin reports the references it builds; `@x` markup reaches it
+// through [frame.evalInst].
 func (fr *frame) RecordRef(target name.Name, span syntax.Span) {
-	if _, ok := fr.s.labels[target]; ok {
-		return
-	}
 	key := refKey{target: target, span: span, origin: fr.mod.Origin.Name}
 	if fr.s.seenRefs[key] {
 		return
@@ -524,23 +518,55 @@ func (fr *frame) RecordRef(target name.Name, span syntax.Span) {
 	fr.s.seenRefs[key] = true
 	fr.s.pendingRefs = append(fr.s.pendingRefs, pendingRef{
 		target: target,
-		err: &value.Error{
-			Span:   span,
-			Origin: fr.mod.Origin,
-			Msg:    fmt.Sprintf("label `<%s>` does not exist in the document", target.String()),
-			Trace:  fr.s.trace(fr.mod),
-		},
+		span:   span,
+		origin: fr.mod.Origin,
+		trace:  fr.s.trace(fr.mod),
 	})
 }
 
-// checkRefs reports every reference whose label the document never defined. It
-// runs after realization rather than after evaluation: a show rule runs as part
-// of realization and can attach labels of its own, so the set of names a
-// reference may resolve against is not settled until then.
-func (s *session) checkRefs() {
+// checkRefs reports every reference whose target does not resolve to a unique
+// element in the document. It runs after realization so that show rules have
+// run and the final document tree is settled. When tree is non-nil, explicit
+// (non-auto) labels are counted from tree; otherwise (for [EvalExports], which
+// produces no realized document) counts come from [session.labels].
+func (s *session) checkRefs(tree value.Tree) {
+	if len(s.pendingRefs) == 0 {
+		return
+	}
+	var counts map[name.Name]int
+	if tree != nil {
+		counts = make(map[name.Name]int, len(s.pendingRefs))
+		for _, p := range s.pendingRefs {
+			counts[p.target] = 0
+		}
+		for c := range tree.Preorder(value.AnyKind) {
+			l := c.Node().GetLabel()
+			if l == nil || l.Auto {
+				continue
+			}
+			if n, ok := counts[l.Name]; ok {
+				counts[l.Name] = n + 1
+			}
+		}
+	} else {
+		counts = s.labels
+	}
 	for _, p := range s.pendingRefs {
-		if _, ok := s.labels[p.target]; !ok {
-			s.recordError(p.err)
+		switch n := counts[p.target]; {
+		case n == 0:
+			s.recordError(&value.Error{
+				Span:   p.span,
+				Origin: p.origin,
+				Msg:    fmt.Sprintf("label `<%s>` does not exist in the document", p.target.String()),
+				Trace:  p.trace,
+			})
+		case n > 1:
+			s.recordError(&value.Error{
+				Span:   p.span,
+				Origin: p.origin,
+				Msg:    fmt.Sprintf("label `<%s>` occurs multiple times in the document", p.target.String()),
+				Trace:  p.trace,
+			})
 		}
 	}
 }
@@ -549,39 +575,22 @@ func (s *session) checkRefs() {
 // and warning at warnSpan if c was already labeled. Used by both
 // [expr.AttachLabel] (explicit `<label>` markup) and [evalContentResult]
 // (labels that appear as siblings to content in a markup body).
-//
-// This is also where a metadata label is checked for reuse. It has to be here:
-// the label set is built during evaluation, which is the last stage that still
-// has spans to report against — realization has none. The cost is that a label
-// counts even when its content is later dropped by a show rule and never
-// reaches the document; the `@ref` existence check that reads fr.s.labels has
-// always had the same blind spot, and warning about a document that turns out
-// not to have the conflict is better than staying silent about one that does.
 func (fr *frame) attachLabel(c value.Content, lbl *value.Label, warnSpan syntax.Span) {
 	if old := c.SetLabel(lbl); old != nil {
 		// "labelled" keeps Typst's spelling. The ported test in
 		// testdata/foundations/label.test asserts this wording verbatim.
 		fr.warn(warnSpan, "content labelled multiple times",
 			"only the last label is used, the rest are ignored")
-		delete(fr.s.labels, old.Name)
-		delete(fr.s.metadataLabels, old.Name)
+		if n := fr.s.labels[old.Name] - 1; n <= 0 {
+			delete(fr.s.labels, old.Name)
+		} else {
+			fr.s.labels[old.Name] = n
+		}
 	}
 	if fr.s.labels == nil {
-		fr.s.labels = make(map[name.Name]struct{})
+		fr.s.labels = make(map[name.Name]int)
 	}
-	fr.s.labels[lbl.Name] = struct{}{}
-
-	if _, isMetadata := c.(*value.Metadata); !isMetadata {
-		return
-	}
-	if _, dup := fr.s.metadataLabels[lbl.Name]; dup {
-		fr.warn(warnSpan, fmt.Sprintf("metadata label `<%s>` used more than once", lbl.Name),
-			"a query for it finds the first one; label the others separately")
-	}
-	if fr.s.metadataLabels == nil {
-		fr.s.metadataLabels = make(map[name.Name]struct{})
-	}
-	fr.s.metadataLabels[lbl.Name] = struct{}{}
+	fr.s.labels[lbl.Name]++
 }
 
 // functionCall bundles the arguments for [runFunction] into a single struct
